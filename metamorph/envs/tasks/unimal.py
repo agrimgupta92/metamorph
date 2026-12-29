@@ -2,13 +2,15 @@ import os
 from collections import OrderedDict
 
 import gym
-import mujoco_py
 import numpy as np
+
+import mujoco
+
 from gym import spaces
 from gym.utils import seeding
 
 from metamorph.config import cfg
-from metamorph.utils import exception as exu
+from metamorph.utils import exception as exu, model
 from metamorph.utils import file as fu
 from metamorph.utils import spaces as spu
 from metamorph.utils import sample as su
@@ -33,7 +35,7 @@ class UnimalEnv(gym.Env):
         self.unimal_id = unimal_id
 
         self.viewer = None
-        self._viewers = {}
+        self.renderer = None
 
         self.xml_str = xml_str
         self.xml_variants = None
@@ -46,7 +48,7 @@ class UnimalEnv(gym.Env):
             "mirrored": False,
         }
         self.observation_space = None
-        self.sim = None
+        self.model, self.data = None, None
         self.module_classes = []
         self.modules = OrderedDict()
         self.seed()
@@ -78,10 +80,10 @@ class UnimalEnv(gym.Env):
     def _get_obs(self):
         obs = {}
         for _, module in self.modules.items():
-            obs.update(module.observation_step(self, self.sim))
+            obs.update(module.observation_step(self, self.model, self.data))
         return obs
 
-    def _get_sim(self):
+    def _get_model_and_data(self):
         xml_str = self.xml_str
 
         root, tree = xu.etree_from_xml(xml_str, ispath=False)
@@ -91,12 +93,13 @@ class UnimalEnv(gym.Env):
             module.modify_xml_step(self, root, tree)
 
         xml_str = xu.etree_to_str(root)
-        model = mujoco_py.load_model_from_xml(xml_str)
-        sim = mujoco_py.MjSim(model)
+        # CPU MuJoCo model and data
+        model = mujoco.MjModel.from_xml_string(xml_str)
         # Update module fields which require sim
         for _, module in self.modules.items():
-            module.modify_sim_step(self, sim)
-        return sim
+            module.modify_sim_step(self, model)
+        data = mujoco.MjData(model)
+        return model, data
 
     def update(self, unimal_id, idx):
         self.metadata["unimal_id"] = unimal_id
@@ -113,10 +116,10 @@ class UnimalEnv(gym.Env):
 
     @property
     def dt(self):
-        return self.sim.model.opt.timestep * self.frame_skip
+        return self.model.opt.timestep * self.frame_skip
 
     def _set_action_space(self):
-        bounds = self.sim.model.actuator_ctrlrange.copy().astype(np.float32)
+        bounds = self.model.actuator_ctrlrange.copy().astype(np.float32)
         low, high = bounds.T
         self.action_space = spaces.Box(low=low, high=high, dtype=np.float32)
         return self.action_space
@@ -136,23 +139,21 @@ class UnimalEnv(gym.Env):
 
     def calculate_energy(self):
         if cfg.HFIELD.DIM == 1:
-            torque = self.sim.data.qfrc_actuator[3:]
+            torque = self.data.qfrc_actuator[3:]
         else:
-            torque = self.sim.data.qfrc_actuator[1:]
+            torque = self.data.qfrc_actuator[1:]
         return int(np.sum(np.absolute(torque)))
 
     ###########################################################################
     # Reset sim
     ###########################################################################
     def reset(self):
-        if self.sim is None or cfg.ENV.NEW_SIM_ON_RESET:
-            self.sim = self._get_sim()
+        if self.model is None or cfg.ENV.NEW_SIM_ON_RESET:
+            self.model, self.data = self._get_model_and_data()
         else:
-            self.sim.reset()
+            self.data = mujoco.MjData(self.model)
         self.step_count = 0
 
-        if self.viewer is not None:
-            self.viewer.update_sim(self.sim)
         obs = self.reset_model()
         self._set_action_space()
         # This is just a temp initialization, the final obs space will depend
@@ -165,8 +166,8 @@ class UnimalEnv(gym.Env):
         noise_low = -cfg.ENV.RESET_NOISE_SCALE
         noise_high = cfg.ENV.RESET_NOISE_SCALE
 
-        init_qpos = self.sim.data.qpos.ravel().copy()
-        init_qvel = self.sim.data.qvel.ravel().copy()
+        init_qpos = self.data.qpos.ravel().copy()
+        init_qvel = self.data.qvel.ravel().copy()
 
         qpos_idx = self.modules["Agent"].agent_qpos_idxs
         qvel_idx = self.modules["Agent"].agent_qvel_idxs
@@ -184,15 +185,11 @@ class UnimalEnv(gym.Env):
         return observation
 
     def set_state(self, qpos, qvel):
-        assert qpos.shape == (self.sim.model.nq,) and qvel.shape == (
-            self.sim.model.nv,
-        )
-        old_state = self.sim.get_state()
-        new_state = mujoco_py.MjSimState(
-            old_state.time, qpos, qvel, old_state.act, old_state.udd_state
-        )
-        self.sim.set_state(new_state)
-        self.sim.forward()
+        assert qpos.shape == (self.model.nq,)
+        assert qvel.shape == (self.model.nv,)
+        self.data.qpos[:] = qpos
+        self.data.qvel[:] = qvel
+        mujoco.mj_forward(self.model, self.data)
 
     ###########################################################################
     # MjStep
@@ -200,10 +197,10 @@ class UnimalEnv(gym.Env):
 
     def do_simulation(self, ctrl):
         self.step_count += 1
-        self.sim.data.ctrl[:] = ctrl
+        self.data.ctrl[:] = ctrl
         for _ in range(self.frame_skip):
             try:
-                self.sim.step()
+                mujoco.mj_step(self.model, self.data)
             except Exception as e:
                 uid = self.metadata["unimal_id"]
                 if cfg.EXIT_ON_MJ_STEP_EXCEPTION:
@@ -226,51 +223,59 @@ class UnimalEnv(gym.Env):
         camera_id=None,
         camera_name=None,
     ):
-        if mode == "rgb_array":
-            if camera_id is not None and camera_name is not None:
-                raise ValueError(
-                    "Both `camera_id` and `camera_name` cannot be"
-                    " specified at the same time."
-                )
+        if self.model is None or self.data is None:
+            raise RuntimeError("The MuJoCo model has not been initialized.")
 
-            no_camera_specified = camera_name is None and camera_id is None
-            if no_camera_specified:
-                camera_name = "side"
+        if camera_id is not None and camera_name is not None:
+            raise ValueError(
+                "Both `camera_id` and `camera_name` cannot be"
+                " specified at the same time."
+            )
+
+        if camera_name is not None:
+            camera_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, camera_name)
+            if camera_id == -1:
+                raise ValueError(f"Camera not found: {camera_name}")
+
+        if camera_id is not None and not 0 <= camera_id < self.model.ncam:
+            raise ValueError(f"Invalid camera ID: {camera_id}")
+
+        if mode in ("rgb_array", "depth_array") and camera_id is None:
+            camera_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_CAMERA, "side")
+            if camera_id == -1:
+                raise ValueError("Default camera 'side' not found.")
+
+        if mode in ("rgb_array", "depth_array"):
+
 
             if (
-                camera_id is None
-                and camera_name in self.sim.model._camera_name2id
-            ):
-                camera_id = self.sim.model.camera_name2id(camera_name)
+                self.renderer is None
+                or self.renderer.height != height
+                or self.renderer.width != width
+                ):
+                if self.renderer is not None:
+                    self.renderer.close()
+                self.renderer = mujoco.Renderer(self.model, height=height, width=width)
 
-            self._get_viewer(mode).render(width, height, camera_id=camera_id)
-            # window size used for old mujoco-py:
-            data = self._get_viewer(mode).read_pixels(width, height, depth=False)
-            # original image is upside-down, so flip it
-            return data[::-1, :, :]
-        elif mode == "depth_array":
-            self._get_viewer(mode).render(width, height)
-            # window size used for old mujoco-py:
-            # Extract depth part of the read_pixels() tuple
-            data = self._get_viewer(mode).read_pixels(width, height, depth=True)[
-                1
-            ]
-            # original image is upside-down, so flip it
-            return data[::-1, :]
+            self.renderer.update_scene(self.data, camera=camera_id)
+            if mode == "rgb_array":
+                return self.renderer.render()
+
+            if mode == "depth_array":
+                self.renderer.enable_depth_rendering()
+                depth = self.renderer.render()
+                self.renderer.disable_depth_rendering()
+                return depth
+        
         elif mode == "human":
-            self._get_viewer(mode).render()
+            if self.viewer is None:
+                import mujoco.viewer
+                self.viewer = mujoco.viewer.launch_passive(self.model, self.data)
+                self.viewer_setup()
+            self.viewer.sync()
 
-    def _get_viewer(self, mode):
-        self.viewer = self._viewers.get(mode)
-        if self.viewer is None:
-            if mode == "human":
-                self.viewer = mujoco_py.MjViewer(self.sim)
-            elif mode == "rgb_array" or mode == "depth_array":
-                self.viewer = mujoco_py.MjRenderContextOffscreen(self.sim, -1)
-
-            self.viewer_setup()
-            self._viewers[mode] = self.viewer
-        return self.viewer
+        else:
+            raise ValueError(f"Unsupported render mode: {mode}")
 
     def viewer_setup(self):
         for key, value in DEFAULT_CAMERA_CONFIG.items():
@@ -281,6 +286,8 @@ class UnimalEnv(gym.Env):
 
     def close(self):
         if self.viewer is not None:
-            # self.viewer.finish()
+            self.viewer.close()
             self.viewer = None
-            self._viewers = {}
+        if self.renderer is not None:
+            self.renderer.close()
+            self.renderer = None

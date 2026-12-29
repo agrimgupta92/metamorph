@@ -1,5 +1,6 @@
 import numpy as np
 from lxml import etree
+import mujoco
 
 from metamorph.config import cfg
 from metamorph.utils import mjpy as mu
@@ -223,29 +224,35 @@ class Objects:
         # xu.save_etree_as_xml(tree, "1.xml")
         # np.save("outfile.npy", env.metadata["hfield"])
 
-    def modify_sim_step(self, env, sim):
+    def modify_sim_step(self, env, model):
         self.obj_qpos_idxs = np.array(
-            mu.qpos_idxs_from_joint_prefix(sim, cfg.OBJECT.TYPE)
+            mu.qpos_idxs_from_joint_prefix(model, cfg.OBJECT.TYPE)
         )
         self.obj_qvel_idxs = np.array(
-            mu.qvel_idxs_from_joint_prefix(sim, cfg.OBJECT.TYPE)
+            mu.qvel_idxs_from_joint_prefix(model, cfg.OBJECT.TYPE)
         )
+        self.torso_id = mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_BODY, "torso/0"
+        )
+        if self.torso_id == -1:
+            raise ValueError("Body 'torso/0' not found")
 
-    def observation_step(self, env, sim):
+
+    def observation_step(self, env, model, data):
         if cfg.ENV.TASK in ["manipulation", "push_box_incline"]:
-            return self.manipulation_obs_step(env, sim)
+            return self.manipulation_obs_step(env, model, data)
         elif cfg.ENV.TASK in ["point_nav"]:
-            return self.point_nav_obs_step(env, sim)
+            return self.point_nav_obs_step(env, model, data)
         elif cfg.ENV.TASK in ["exploration"]:
-            return self.exploration_obs_step(env, sim)
+            return self.exploration_obs_step(env, model, data)
         elif cfg.ENV.TASK == "obstacle":
             return {}
         else:
             raise ValueError("Task not supported: {}".format(cfg.ENV.TASK))
 
-    def manipulation_obs_step(self, env, sim):
-        pos = sim.data.qpos.flat.copy()
-        vel = sim.data.qvel.flat.copy()
+    def manipulation_obs_step(self, env, model, data):
+        pos = data.qpos.flat.copy()
+        vel = data.qvel.flat.copy()
 
         obj_pos = pos[self.obj_qpos_idxs][:3]
         obj_vel = vel[self.obj_qvel_idxs][:3]
@@ -253,8 +260,8 @@ class Objects:
         obj_rot_vel = vel[self.obj_qvel_idxs][3:]
 
         # Convert obj pos, vel and rot_vel in torso frame
-        torso_frame = sim.data.get_body_xmat("torso/0").reshape(3, 3)
-        torso_pos = sim.data.get_body_xpos("torso/0")
+        torso_frame = data.xmat[self.torso_id].reshape(3, 3)
+        torso_pos = data.xpos[self.torso_id]
         agent_qvel_idxs = env.modules["Agent"].agent_qvel_idxs
         agent_vel = vel[agent_qvel_idxs][:3]
 
@@ -268,17 +275,17 @@ class Objects:
         obj_state = obj_state.dot(torso_frame).ravel()
         return {"obj": obj_state}
 
-    def point_nav_obs_step(self, env, sim):
+    def point_nav_obs_step(self, env, model, data):
         # Convert box pos, vel and rot_vel in torso frame
-        torso_frame = sim.data.get_body_xmat("torso/0").reshape(3, 3)
-        torso_pos = sim.data.get_body_xpos("torso/0")
+        torso_frame = data.xmat[self.torso_id].reshape(3, 3)
+        torso_pos = data.xpos[self.torso_id]
 
         goal_rel_pos = self.goal_pos - torso_pos
         goal_state = goal_rel_pos.dot(torso_frame).ravel()
         return {"goal": goal_state}
 
-    def exploration_obs_step(self, env, sim):
-        x_pos, y_pos, _ = sim.data.get_body_xpos("torso/0")
+    def exploration_obs_step(self, env, model, data):
+        x_pos, y_pos, _ = data.xpos[self.torso_id]
         row_idx, col_idx = self.pos_to_grid_idx([x_pos, y_pos])
         return {"placement_idx": np.asarray([row_idx, col_idx])}
 

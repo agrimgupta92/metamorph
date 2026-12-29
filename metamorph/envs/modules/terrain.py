@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import numpy as np
 from scipy import signal
+import mujoco
 
 from metamorph.config import cfg
 from metamorph.utils import sample as su
@@ -166,7 +167,7 @@ class Terrain:
         else:
             self.hfield[:, prev_end:curr_end] = hfield_data
 
-        # hfield data in mujoco sim.data should be between [0, 1]
+        # hfield data in mujoco data should be between [0, 1]
         max_z = np.max(hfield_data)
         hfield_data = hfield_data / max_z
         self.asset_hfield.append(hfield_data.reshape(-1))
@@ -343,7 +344,7 @@ class Terrain:
         # agent is at edges
         padding = cfg.HFIELD.PADDING * self.divs
         self.add_padding(padding, cfg.HFIELD.GAP_DEPTH)
-        self.hfield = np.round_(self.hfield, 3)
+        self.hfield = np.round(self.hfield, 3)
 
         return xml_elems
 
@@ -385,14 +386,15 @@ class Terrain:
         # np.save("outfile.npy", self.hfield)
         # xu.save_etree_as_xml(tree, "1.xml")
 
-    def modify_sim_step(self, env, sim):
+    def modify_sim_step(self, env, model):
         start_pos = 0
         for idx, hfield in enumerate(self.asset_hfield):
-            sim.model.hfield_data[start_pos : start_pos + len(hfield)] = hfield
+            model.hfield_data[start_pos : start_pos + len(hfield)] = hfield
             start_pos += len(hfield)
 
-    def observation_step(self, env, sim):
-        x_pos, y_pos, _ = sim.data.get_body_xpos("torso/0")
+    def observation_step(self, env, model, data):
+        body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso/0")
+        x_pos, y_pos, _ = data.xpos[body_id]
         row_idx, col_idx = self.pos_to_idx([x_pos, y_pos])
         return {"hfield_idx": np.asarray([row_idx, col_idx])}
 

@@ -45,9 +45,9 @@ class LocomotionTask(UnimalEnv, utils.EzPickle):
         return observation, reward, False, info
 
     def step_1d(self, action):
-        x_pos_before = self.sim.data.qpos[0]
+        x_pos_before = self.data.qpos[0]
         self.do_simulation(action)
-        x_pos_after = self.sim.data.qpos[0]
+        x_pos_after = self.data.qpos[0]
         x_vel = (x_pos_after - x_pos_before) / self.dt
         forward_reward = cfg.ENV.FORWARD_REWARD_WEIGHT * x_vel
         pos_info = {
@@ -58,9 +58,12 @@ class LocomotionTask(UnimalEnv, utils.EzPickle):
         return pos_info, forward_reward
 
     def step_2d(self, action):
-        xy_pos_before = self.sim.data.get_body_xpos("torso/0")[:2].copy()
+        torso_id = self.modules["Agent"].torso_id
+        if torso_id == -1:
+            raise ValueError("Body 'torso/0' not found")
+        xy_pos_before = self.data.xpos[torso_id][:2].copy()
         mj_step_error = self.do_simulation(action)
-        xy_pos_after = self.sim.data.get_body_xpos("torso/0")[:2].copy()
+        xy_pos_after = self.data.xpos[torso_id][:2].copy()
 
         xy_vel = (xy_pos_after - xy_pos_before) / self.dt
         x_vel, y_vel = xy_vel

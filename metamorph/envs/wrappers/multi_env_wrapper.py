@@ -4,6 +4,7 @@ import os
 import random
 
 import gym
+from metamorph.envs.wrappers.legacy import LegacyObservationWrapper
 import numpy as np
 from gym import spaces
 from gym import utils
@@ -59,7 +60,7 @@ class MultiEnvWrapper(utils.EzPickle):
         return chunks[self.multi_env_idx]
 
 
-class MultiUnimalNodeCentricObservation(gym.ObservationWrapper):
+class MultiUnimalNodeCentricObservation(LegacyObservationWrapper):
     def __init__(self, env):
         super().__init__(env)
 

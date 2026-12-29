@@ -2,7 +2,9 @@ import math
 import sys
 
 import gym
+from metamorph.envs.wrappers.legacy import LegacyObservationWrapper
 import numpy as np
+import mujoco
 
 from metamorph.config import cfg
 from metamorph.utils import exception as exu
@@ -12,10 +14,17 @@ from metamorph.utils import spaces as spu
 
 np.set_printoptions(threshold=sys.maxsize)
 
+"""Helper function"""
+
+def get_body_position(model, data, body_name):
+    body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body_name)
+    return data.xpos[body_id]
+
+
 """Observation Wrappers."""
 
 
-class HfieldObs1D(gym.ObservationWrapper):
+class HfieldObs1D(LegacyObservationWrapper):
     def __init__(self, env):
         super().__init__(env)
 
@@ -28,7 +37,8 @@ class HfieldObs1D(gym.ObservationWrapper):
     def observation(self, obs):
         hfield = self.metadata["hfield"]
         behind, front, _, _ = [_ * self.divs for _ in cfg.HFIELD.OBS_SIZE]
-        x_pos, y_pos, _ = self.unwrapped.sim.data.get_body_xpos("torso/0")
+        torso_id = self.unwrapped.modules["Agent"].torso_id
+        x_pos, y_pos, _ = self.unwrapped.data.xpos[torso_id]
         _, col_idx = obs["hfield_idx"]
 
         c_min = col_idx - behind
@@ -68,16 +78,17 @@ class HfieldObs2D(gym.Wrapper):
         return obs, rew, done, info
 
     def _add_hfield_obs(self, obs, info):
-        sim = self.unwrapped.sim
+        model = self.unwrapped.model
+        data = self.unwrapped.data
         hfield = self.metadata["hfield"]
-        x_pos, y_pos, _ = sim.data.get_body_xpos("torso/0")
-
         # Get un-rotated mask
         mask_row, mask_col = self.mask_row, self.mask_col
 
         # Maybe rotate the mask. Original x-axis of torso frame was (1, 0, 0).
         # Get current torso x-axis and rotate mask accordingly
-        torso_frame = sim.data.get_body_xmat("torso/0").reshape(3, 3)
+        torso_frame = data.xmat[
+            mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "torso/0")
+        ].reshape(3, 3)
         x_dir = gu.normalize_vec(torso_frame[:, 0][:2])
         if info:
             rot_angle = gu.angle_between([1, 0], x_dir)
@@ -197,13 +208,16 @@ class HfieldObs2D(gym.Wrapper):
                 self.unwrapped.viewer.add_marker(**marker)
 
 
-class UnimalHeightObs(gym.ObservationWrapper):
+class UnimalHeightObs(LegacyObservationWrapper):
     def __init__(self, env):
         super().__init__(env)
         self.observation_space = spu.update_obs_space(env, {"torso_height": (1,)})
 
     def observation(self, obs):
-        x_pos, y_pos, z_pos = self.sim.data.get_body_xpos("torso/0")
+        torso_id = mujoco.mj_name2id(self.unwrapped.model, mujoco.mjtObj.mjOBJ_BODY, "torso/0")
+        if torso_id == -1:
+            raise ValueError("Body 'torso/0' not found")
+        _, _, z_pos = self.unwrapped.data.xpos[torso_id]
 
         # Height of ground is constant if Floor
         if "Floor" in cfg.ENV.MODULES:
@@ -228,11 +242,15 @@ class UnimalHeightObs(gym.ObservationWrapper):
 """Reward Wrappers."""
 
 
-class AvoidWallReward(gym.RewardWrapper):
+class AvoidWallReward(gym.Wrapper):
     def reward(self, reward):
-        if check_agent_wall_contact(self.unwrapped.sim):
+        if check_agent_wall_contact(self.unwrapped.model, self.unwrapped.data):
             reward = reward - cfg.ENV.AVOID_REWARD_WEIGHT
         return reward
+
+    def step(self, action):
+            observation, reward, done, info = self.env.step(action)
+            return observation, self.reward(reward), done, info
 
 
 class StandReward(gym.Wrapper):
@@ -286,7 +304,7 @@ class ExploreTerrainReward(gym.Wrapper):
 class TerminateOnWallContact(gym.Wrapper):
     def step(self, action):
         obs, rew, done, info = self.env.step(action)
-        if check_agent_wall_contact(self.unwrapped.sim):
+        if check_agent_wall_contact(self.unwrapped.model, self.unwrapped.data):
             done = True
             rew = rew - cfg.ENV.AVOID_REWARD_WEIGHT
         return obs, rew, done, info
@@ -302,7 +320,7 @@ class TerminateOnTerrainEdge(gym.Wrapper):
         return obs, rew, done, info
 
     def is_near_edge(self):
-        x_pos, y_pos, _ = self.sim.data.get_body_xpos("torso/0")
+        _, y_pos, _ = self.unwrapped.get_body_position(self.unwrapped.model, self.unwrapped.data, "torso/0")
         if cfg.TERRAIN.SIZE[1] - abs(y_pos) <= 1:
             return True
         else:
@@ -348,7 +366,7 @@ class TerminateOnRotation(gym.Wrapper):
 
     def is_rotating(self, obs):
         # Get torso subtreeangmom sensordata
-        angular_velocity = self.sim.data.sensordata[9:12].copy()
+        angular_velocity = self.unwrapped.data.sensordata[9:12].copy()
         self.sum += np.linalg.norm(angular_velocity)
         self.count += 1
         avg = round(self.sum / self.count, 2)
@@ -370,8 +388,8 @@ class TerminateOnEscape(gym.Wrapper):
         return obs, rew, done, info
 
 
-def check_agent_wall_contact(sim):
-    contact_geoms = mu.get_active_contacts(sim)
+def check_agent_wall_contact(model, data):
+    contact_geoms = mu.get_active_contacts(model, data)
     contact_geoms = [
         name for contact in contact_geoms for name in contact if "wall" in name
     ]

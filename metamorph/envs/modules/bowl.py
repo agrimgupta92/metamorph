@@ -2,6 +2,7 @@ import math
 
 import numpy as np
 from scipy import ndimage
+import mujoco
 
 from metamorph.config import cfg
 from metamorph.utils import xml as xu
@@ -71,11 +72,12 @@ class Bowl:
         # xu.save_etree_as_xml(tree, "1.xml")
         # np.save("outfile.npy", self.hfield)
 
-    def modify_sim_step(self, env, sim):
-        sim.model.hfield_data[0 : self.asset_hfield.size] = self.asset_hfield.ravel()
+    def modify_sim_step(self, env, model):
+        model.hfield_data[0 : self.asset_hfield.size] = self.asset_hfield.ravel()
 
-    def observation_step(self, env, sim):
-        x_pos, y_pos, _ = sim.data.get_body_xpos("torso/0")
+    def observation_step(self, env, model, data):
+        body_id = env.modules["Agent"].torso_id
+        x_pos, y_pos, _ = data.xpos[body_id]
         row_idx, col_idx = self.pos_to_idx([x_pos, y_pos])
         return {"hfield_idx": np.asarray([row_idx, col_idx])}
 

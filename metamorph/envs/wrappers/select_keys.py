@@ -1,12 +1,13 @@
 from collections import OrderedDict
 
 import gym
+from metamorph.envs.wrappers.legacy import LegacyObservationWrapper
 import numpy as np
 from gym.spaces import Box
 from gym.spaces import Dict
 
 
-class SelectKeysWrapper(gym.ObservationWrapper):
+class SelectKeysWrapper(LegacyObservationWrapper):
     """Select obs keys as input to model."""
 
     def __init__(self, env, keys_to_keep):

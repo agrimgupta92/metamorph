@@ -23,9 +23,12 @@ class ObstacleTask(UnimalEnv, utils.EzPickle):
     ###########################################################################
 
     def step(self, action):
-        xy_pos_before = self.sim.data.get_body_xpos("torso/0")[:2].copy()
+        torso_id = self.modules["Agent"].torso_id
+        if torso_id == -1:
+            raise ValueError("Body 'torso/0' not found")
+        xy_pos_before = self.data.xpos[torso_id][:2].copy()
         mj_step_error = self.do_simulation(action)
-        xy_pos_after = self.sim.data.get_body_xpos("torso/0")[:2].copy()
+        xy_pos_after = self.data.xpos[torso_id][:2].copy()
 
         xy_vel = (xy_pos_after - xy_pos_before) / self.dt
         x_vel, y_vel = xy_vel

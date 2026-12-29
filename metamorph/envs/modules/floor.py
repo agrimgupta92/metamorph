@@ -15,8 +15,8 @@ class Floor:
         worldbody.insert(1, floor_elem)
         # xu.save_etree_as_xml(tree, "1.xml")
 
-    def modify_sim_step(self, env, sim):
+    def modify_sim_step(self, env, model):
         return
 
-    def observation_step(self, env, sim):
+    def observation_step(self, env, model, data):
         return {}

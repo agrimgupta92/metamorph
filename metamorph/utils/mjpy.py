@@ -1,140 +1,126 @@
 import itertools
 
+import mujoco
 from lxml import etree
-from mujoco_py import MjSim
-from mujoco_py import load_model_from_xml
 
 
-def mj_name2id(sim, type_, name):
-    """Returns the mujoco id corresponding to name."""
-    if type_ == "site":
-        return sim.model.site_name2id(name)
-    elif type_ == "geom":
-        return sim.model.geom_name2id(name)
-    elif type_ == "body":
-        return sim.model.body_name2id(name)
-    elif type_ == "sensor":
-        return sim.model.sensor_name2id(name)
-    else:
-        raise ValueError("type_ {} is not supported.".format(type_))
+_MUJOCO_OBJECT_TYPES = {
+    "joint": mujoco.mjtObj.mjOBJ_JOINT,
+    "site": mujoco.mjtObj.mjOBJ_SITE,
+    "geom": mujoco.mjtObj.mjOBJ_GEOM,
+    "body": mujoco.mjtObj.mjOBJ_BODY,
+    "sensor": mujoco.mjtObj.mjOBJ_SENSOR,
+}
 
-
-def mj_id2name(sim, type_, id_):
-    """Returns the mujoco name corresponding to id."""
-    if type_ == "site":
-        return sim.model.site_id2name(id_)
-    elif type_ == "geom":
-        return sim.model.geom_id2name(id_)
-    elif type_ == "body":
-        return sim.model.body_id2name(id_)
-    elif type_ == "sensor":
-        return sim.model.sensor_id2name(id_)
-    else:
-        raise ValueError("type_ {} is not supported.".format(type_))
-
-
-def mjsim_from_etree(root):
-    """Return MjSim from etree root."""
-    return MjSim(mjmodel_from_etree(root))
-
+_ELEMENT_COUNTS = {
+    "joint": "njnt",
+    "site": "nsite",
+    "geom": "ngeom",
+    "body": "nbody",
+    "sensor": "nsensor",
+}
 
 def mjmodel_from_etree(root):
     """Return MjModel from etree root."""
     model_string = etree.tostring(root, encoding="unicode", pretty_print=True)
-    return load_model_from_xml(model_string)
+    return mujoco.MjModel.from_xml_string(model_string)
 
 
-def joint_qpos_idxs(sim, joint_name):
+def joint_qpos_idxs(model, joint_name):
     """Gets indexes for the specified joint's qpos values."""
-    addr = sim.model.get_joint_qpos_addr(joint_name)
-    if isinstance(addr, tuple):
-        return list(range(addr[0], addr[1]))
-    else:
-        return [addr]
+    joint_id = mujoco.mj_name2id(model, _MUJOCO_OBJECT_TYPES["joint"]
+    , joint_name)
+    addr = model.jnt_qposadr[joint_id]
+    joint_type = model.jnt_type[joint_id]
+    sizes = {
+        mujoco.mjtJoint.mjJNT_FREE: 7,
+        mujoco.mjtJoint.mjJNT_BALL: 4,
+        mujoco.mjtJoint.mjJNT_SLIDE: 1,
+        mujoco.mjtJoint.mjJNT_HINGE: 1,
+    }
+    size = sizes[joint_type]
+    return list(range(addr, addr + size))
 
 
-def qpos_idxs_from_joint_prefix(sim, prefix):
+def qpos_idxs_from_joint_prefix(model, prefix):
     """Gets indexes for the qpos values of all joints matching the prefix."""
     qpos_idxs_list = [
-        joint_qpos_idxs(sim, name)
-        for name in sim.model.joint_names
-        if name.startswith(prefix)
+        joint_qpos_idxs(model, name)
+        for name in names_from_prefixes(model, [prefix], "joint")
     ]
     return list(itertools.chain.from_iterable(qpos_idxs_list))
 
 
-def qpos_idxs_for_agent(sim):
+def qpos_idxs_for_agent(model):
     """Gets indexes for the qpos values of all agent joints."""
-    agent_joints = names_from_prefixes(sim, ["root", "torso", "limb"], "joint")
-    qpos_idxs_list = [joint_qpos_idxs(sim, name) for name in agent_joints]
+    agent_joints = names_from_prefixes(model, ["root", "torso", "limb"], "joint")
+    qpos_idxs_list = [joint_qpos_idxs(model, name) for name in agent_joints]
     return list(itertools.chain.from_iterable(qpos_idxs_list))
 
 
-def joint_qvel_idxs(sim, joint_name):
+def joint_qvel_idxs(model, joint_name):
     """Gets indexes for the specified joint's qvel values."""
-    addr = sim.model.get_joint_qvel_addr(joint_name)
-    if isinstance(addr, tuple):
-        return list(range(addr[0], addr[1]))
-    else:
-        return [addr]
+    joint_id = mujoco.mj_name2id(model, _MUJOCO_OBJECT_TYPES["joint"], joint_name)
+    addr = model.jnt_dofadr[joint_id]
+    joint_type = model.jnt_type[joint_id]
+    sizes = {
+        mujoco.mjtJoint.mjJNT_FREE: 6,
+        mujoco.mjtJoint.mjJNT_BALL: 3,
+        mujoco.mjtJoint.mjJNT_SLIDE: 1,
+        mujoco.mjtJoint.mjJNT_HINGE: 1,
+    }
+    size = sizes[joint_type]
+    return list(range(addr, addr + size))
 
 
-def qvel_idxs_from_joint_prefix(sim, prefix):
+def qvel_idxs_from_joint_prefix(model, prefix):
     """Gets indexes for the qvel values of all joints matching the prefix."""
     qvel_idxs_list = [
-        joint_qvel_idxs(sim, name)
-        for name in sim.model.joint_names
-        if name.startswith(prefix)
+        joint_qvel_idxs(model, name)
+        for name in names_from_prefixes(model, [prefix], "joint")
     ]
     return list(itertools.chain.from_iterable(qvel_idxs_list))
 
 
-def qvel_idxs_for_agent(sim):
+def qvel_idxs_for_agent(model):
     """Gets indexes for the qvel values of all agent joints."""
-    agent_joints = names_from_prefixes(sim, ["root", "torso", "limb"], "joint")
-    qvel_idxs_list = [joint_qvel_idxs(sim, name) for name in agent_joints]
+    agent_joints = names_from_prefixes(model, ["root", "torso", "limb"], "joint")
+    qvel_idxs_list = [joint_qvel_idxs(model, name) for name in agent_joints]
     return list(itertools.chain.from_iterable(qvel_idxs_list))
 
 
-def geom_idxs_for_agent(sim):
+def geom_idxs_for_agent(model):
     """Gets indexes for agent geoms."""
-    agent_geoms = names_from_prefixes(sim, ["torso", "limb"], "geom")
-    geom_idx_list = [
-        mj_name2id(sim, "geom", geom_name) for geom_name in agent_geoms
-    ]
-    return geom_idx_list
+    agent_geoms = names_from_prefixes(model, ["torso", "limb"], "geom")
+    return [mujoco.mj_name2id(model, _MUJOCO_OBJECT_TYPES["geom"], geom_name) for geom_name in agent_geoms]
 
 
-def body_idxs_for_agent(sim):
+def body_idxs_for_agent(model):
     """Gets indexes for agent body."""
-    agent_bodies = names_from_prefixes(sim, ["torso", "limb"], "body")
-    body_idx_list = [
-        mj_name2id(sim, "body", body_name) for body_name in agent_bodies
-    ]
-    return body_idx_list
+    agent_bodies = names_from_prefixes(model, ["torso", "limb"], "body")
+    return [mujoco.mj_name2id(model, _MUJOCO_OBJECT_TYPES["body"], body_name) for body_name in agent_bodies]
 
 
-def names_from_prefixes(sim, prefixes, elem_type):
+def names_from_prefixes(model, prefixes, elem_type):
     """Get all names of elem_type elems which match any of the prefixes."""
-    all_names = getattr(sim.model, "{}_names".format(elem_type))
+    obj_type = _MUJOCO_OBJECT_TYPES[elem_type]
+    count = getattr(model, _ELEMENT_COUNTS[elem_type])
     matches = []
-    for name in all_names:
-        for prefix in prefixes:
-            if name.startswith(prefix):
-                matches.append(name)
-                break
+    for idx in range(count):
+        name = mujoco.mj_id2name(model, obj_type, idx)
+        if any(name.startswith(prefix) for prefix in prefixes):
+            matches.append(name)
     return matches
 
 
-def get_active_contacts(sim):
-    num_contacts = sim.data.ncon
-    contacts = sim.data.contact[:num_contacts]
+def get_active_contacts(model, data):
+    contacts = data.contact[:data.ncon]
     contact_geoms = [
         tuple(
             sorted(
                 (
-                    mj_id2name(sim, "geom", contact.geom1),
-                    mj_id2name(sim, "geom", contact.geom2),
+                    mujoco.mj_id2name(model, _MUJOCO_OBJECT_TYPES["geom"], contact.geom1),
+                    mujoco.mj_id2name(model, _MUJOCO_OBJECT_TYPES["geom"], contact.geom2),
                 )
             )
         )
